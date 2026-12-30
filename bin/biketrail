@@ -1,0 +1,2 @@
+#!/bin/sh
+LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe exec "$0.bin" "$@"
