@@ -19,15 +19,16 @@ Ubuntu:
 ## Controls
 | Key | Action |
 |---|---|
-| C | Free camera, first person, third person |
-| W A S D | Move (free camera) |
-| W / S | Faster / slower (first and third person) |
-| A / D | Steer left / right (first and third person) |
-| Shift | Move faster (free camera) |
-| Q / E | Down / up (free camera) |
-| Arrows | Look around (free camera) |
+| W or Space | Start pedalling (Space also stops) |
+| S | Brake |
+| A / D | Steer left / right |
+| Shift | Sprint (also moves the free camera faster) |
+| Arrows | Free camera: move forward / back and turn |
 | X / Z | Zoom in / out |
+| C | Free camera, first person, third person |
 | Esc | Quit |
+
+The cyclist slows down uphill and speeds up downhill.
 
 ## Terrain data
 - Source: Copernicus DEM GLO-30 (the DGT site was unavailable).
@@ -69,5 +70,3 @@ The editor assumes the area above; update its limits if you change the terrain.
 The project uses OpenGL 4.1, the maximum in WSL with Intel Iris Xe.
 Compute shaders need 4.3 (native Windows or another machine).
 
-## Do
-LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe make run

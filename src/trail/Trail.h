@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <string>
 #include <vector>
 #include "Spline.h"
 #include "../terrain/Terrain.h"
@@ -13,6 +14,9 @@ public:
     void advance(float speed, float deltaTime);
     // Moves sideways. Returns true if the bike hit the edge of the trail
     bool steer(float amount);
+
+    bool finished() const { return t >= spline.GetMaxT(); }
+    void restart() { t = 0.0f; offset = 0.0f; }
 
     glm::vec3 position() const; // P(t) plus the sideways offset
     glm::vec3 tangent() const;

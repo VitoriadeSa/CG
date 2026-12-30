@@ -26,13 +26,15 @@ bool Terrain::load(const std::string& folder) {
 }
 
 float Terrain::height(float x, float z) const {
-    // World coordinates to grid coordinates, clamped to the map
     float col = glm::clamp((x + sizeX() / 2) / spacing, 0.0f, float(width - 1));
     float row = glm::clamp((z + sizeZ() / 2) / spacing, 0.0f, float(rows - 1));
     int c = glm::min(int(col), width - 2), r = glm::min(int(row), rows - 2);
     float fc = col - c, fr = row - r;
     const float* p = &heights[size_t(r) * width + c];
-    return glm::mix(glm::mix(p[0], p[1], fc), glm::mix(p[width], p[width + 1], fc), fr);
+    // Same two triangles as in indices()
+    if (fc + fr <= 1.0f)
+        return p[0] + fc * (p[1] - p[0]) + fr * (p[width] - p[0]);
+    return p[width + 1] + (1 - fc) * (p[width] - p[width + 1]) + (1 - fr) * (p[1] - p[width + 1]);
 }
 
 std::vector<glm::vec3> Terrain::vertices() const {

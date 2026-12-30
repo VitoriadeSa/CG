@@ -31,7 +31,7 @@ glm::vec3 Trail::tangent() const {
 }
 
 bool Trail::steer(float amount) {
-    const float limit = 4.0f; // collision distance from the centre
+    const float limit = 4.0f;
     float wanted = offset + amount;
     offset = glm::clamp(wanted, -limit, limit);
     return offset != wanted;
@@ -40,7 +40,7 @@ bool Trail::steer(float amount) {
 void Trail::advance(float speed, float deltaTime) {
     float rate = glm::length(spline.Derivative(t));
     t += speed * deltaTime / glm::max(rate, 0.1f);
-    if (t > spline.GetMaxT()) t = 0.0f;
+    t = glm::min(t, spline.GetMaxT()); // stop at the finish line
 }
 
 std::vector<glm::vec3> Trail::sample(int count) const {

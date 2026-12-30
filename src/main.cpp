@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 
+#include "bike/Cyclist.h"
 #include "camera/Camera.h"
 #include "input/Input.h"
 #include "terrain/Compute.h"
@@ -64,7 +65,7 @@ static GLuint makeVAO(const std::vector<glm::vec3>& vertices) {
 int main() {
     if (!glfwInit()) return -1;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3); // compute shaders
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
     GLFWwindow* window = glfwCreateWindow(1024, 768, "BikeTrail", nullptr, nullptr);
@@ -83,9 +84,10 @@ int main() {
     GLuint program = makeProgram("shaders/basic.vert", "shaders/basic.frag");
     GLuint ground = makeProgram("shaders/terrain.vert", "shaders/terrain.frag");
     GLuint sky = makeProgram("shaders/sky.vert", "shaders/sky.frag");
+    GLuint rider = makeProgram("shaders/cyclist.vert", "shaders/cyclist.frag");
     GLuint trailCS = linkProgram({compileShader(GL_COMPUTE_SHADER, "shaders/trail.comp")});
     GLuint normalsCS = linkProgram({compileShader(GL_COMPUTE_SHADER, "shaders/normals.comp")});
-    if (!program || !ground || !sky || !trailCS || !normalsCS) return -1;
+    if (!program || !ground || !sky || !rider || !trailCS || !normalsCS) return -1;
     GLint mvpLoc = glGetUniformLocation(program, "uMVP");
     GLint colorLoc = glGetUniformLocation(program, "uColor");
 
@@ -123,7 +125,7 @@ int main() {
     glUniform1f(glGetUniformLocation(ground, "uMin"), terrain.minHeight());
     glUniform1f(glGetUniformLocation(ground, "uMax"), terrain.maxHeight());
 
-    // Skybox: cubemap on unit 5, drawn without any vertex buffer
+    // Skybox on unit 5
     glActiveTexture(GL_TEXTURE5);
     makeSkyCube();
     glUseProgram(sky);
@@ -131,31 +133,35 @@ int main() {
     GLuint emptyVAO;
     glGenVertexArrays(1, &emptyVAO);
 
-    // Marker for the bike: the 12 edges of a box standing on the ground
-    std::vector<glm::vec3> box;
-    glm::vec3 c[8];
-    for (int i = 0; i < 8; ++i)
-        c[i] = glm::vec3((i & 1) ? 0.4f : -0.4f, (i & 2) ? 1.2f : 0.0f, (i & 4) ? 0.4f : -0.4f);
-    for (int i = 0; i < 8; ++i)
-        for (int bit : {1, 2, 4})
-            if (!(i & bit)) box.insert(box.end(), {c[i], c[i | bit]});
+    // Cyclist on unit 6
+    glActiveTexture(GL_TEXTURE6);
+    Cyclist cyclist;
+    if (!cyclist.load("data/models")) return -1;
+    glUseProgram(rider);
+    glUniform1i(glGetUniformLocation(rider, "uTex"), 6);
 
-    GLuint boxVAO = makeVAO(box);
     GLuint knotVAO = makeVAO(trail.controlPoints());
     glPointSize(10.0f);
+
+    // Arrow pointing down, tip at the origin, made of two crossed planes
+    std::vector<glm::vec3> arrow;
+    for (glm::vec3 side : {glm::vec3(1, 0, 0), glm::vec3(0, 0, 1)}) {
+        glm::vec3 up(0, 1, 0), s = side * 0.5f, n = side * 0.15f;
+        arrow.insert(arrow.end(), {glm::vec3(0), up + s, up - s,
+                                   up - n, up + n, up * 2.0f + n,
+                                   up - n, up * 2.0f + n, up * 2.0f - n});
+    }
+    GLuint arrowVAO = makeVAO(arrow);
 
     Camera camera;
     camera.position = {0.0f, terrain.maxHeight() + 400.0f, terrain.sizeZ() * 0.6f};
     camera.pitch = -30.0f;
-    float speed = 15.0f, phase = 0.0f;
-    bool wasHit = false;
+    float actual = 0.0f, phase = 0.0f; // actual: current speed in m/s
+    bool riding = false, spaceWasDown = false;
+    std::string title;
     float last = static_cast<float>(glfwGetTime());
 
-    // 1, -1 or 0 depending on which of two keys is down
-    auto axis = [&](int positive, int negative) {
-        return float(glfwGetKey(window, positive) == GLFW_PRESS) -
-               float(glfwGetKey(window, negative) == GLFW_PRESS);
-    };
+    auto down = [&](int key) { return glfwGetKey(window, key) == GLFW_PRESS; };
 
     while (!glfwWindowShouldClose(window)) {
         float now = static_cast<float>(glfwGetTime());
@@ -163,21 +169,51 @@ int main() {
         last = now;
 
         processInput(window, camera, deltaTime);
+        bool onBike = camera.mode != CameraMode::Free;
 
-        // Riding controls and collision
-        bool hit = false;
-        if (camera.mode != CameraMode::Free) {
-            speed = glm::clamp(speed + axis(GLFW_KEY_W, GLFW_KEY_S) * 10.0f * deltaTime, 0.0f, 40.0f);
-            hit = trail.steer(axis(GLFW_KEY_D, GLFW_KEY_A) * 4.0f * deltaTime);
+        // Bike: Space starts, stops and restarts after the finish; W starts; S brakes
+        bool spaceDown = down(GLFW_KEY_SPACE);
+        if (spaceDown && !spaceWasDown) {
+            if (trail.finished()) {
+                trail.restart();
+                riding = true;
+            } else {
+                riding = !riding;
+            }
         }
-        float actual = hit ? glm::min(speed, 5.0f) : speed;
-        if (hit != wasHit)
-            glfwSetWindowTitle(window, hit ? "BikeTrail - LIMITE DA TRILHA!" : "BikeTrail");
-        wasHit = hit;
+        spaceWasDown = spaceDown;
+        if (down(GLFW_KEY_W) && !trail.finished()) riding = true;
+        bool braking = down(GLFW_KEY_S);
+
+        float turn = float(down(GLFW_KEY_D)) - float(down(GLFW_KEY_A));
+        bool hit = trail.steer(turn * 4.0f * deltaTime * glm::min(actual / 3.0f, 1.0f));
+
+        // Gravity: tangent().y is the slope (positive uphill, negative downhill)
+        float gravity = glm::clamp(1.0f - 5.0f * trail.tangent().y, 0.4f, 2.0f);
+        float effort = down(GLFW_KEY_LEFT_SHIFT) ? 8.3f : 5.0f;
+        float target = riding && !braking ? glm::min(effort * gravity, 12.5f) : 0.0f;
+
+        actual += (target - actual) * glm::min((braking ? 3.0f : 1.0f) * deltaTime, 1.0f);
+        if (target == 0.0f && actual < 0.3f) {
+            actual = 0.0f;
+            if (braking) riding = false;
+        }
+        if (hit) actual = glm::min(actual, 2.0f);
         trail.advance(actual, deltaTime);
 
-        // Pedalling bob: sine wave, one cycle every 8 m
-        phase = glm::fract(phase + actual * deltaTime / 8.0f);
+        // Finish line: stop
+        if (trail.finished()) {
+            riding = false;
+            actual = 0.0f;
+        }
+
+        std::string text = "BikeTrail";
+        if (trail.finished()) text += " - CHEGADA! (Espaco para recomecar)";
+        else if (hit) text += " - LIMITE DA TRILHA!";
+        if (text != title) glfwSetWindowTitle(window, text.c_str());
+        title = text;
+
+        phase = glm::fract(phase + actual * deltaTime / 5.0f);
         float wave = glm::sin(phase * 6.2831853f);
 
         glm::vec3 bikePos = trail.position();
@@ -195,7 +231,6 @@ int main() {
             view = glm::translate(glm::mat4(1.0f), glm::vec3(0, -0.08f * wave, 0)) * view;
         glm::mat4 viewProj = proj * view;
 
-        // Sky first, ignoring the camera position
         glm::mat4 inv = glm::inverse(proj * glm::mat4(glm::mat3(view)));
         glDisable(GL_DEPTH_TEST);
         glUseProgram(sky);
@@ -209,21 +244,41 @@ int main() {
         glBindVertexArray(terrainVAO);
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
 
+        // Control points of the spline
         glUseProgram(program);
-        auto draw = [&](GLuint vao, GLenum mode, size_t count, const glm::mat4& model, const glm::vec3& color) {
-            glm::mat4 mvp = viewProj * model;
-            glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
-            glUniform3fv(colorLoc, 1, glm::value_ptr(color));
-            glBindVertexArray(vao);
-            glDrawArrays(mode, 0, static_cast<GLsizei>(count));
-        };
-
-        draw(knotVAO, GL_POINTS, trail.controlPoints().size(), glm::mat4(1.0f), {1.0f, 0.85f, 0.2f});
+        glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
+        glUniform3f(colorLoc, 1.0f, 0.85f, 0.2f);
+        glBindVertexArray(knotVAO);
+        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(trail.controlPoints().size()));
 
         if (camera.mode != CameraMode::FirstPerson) {
             glm::mat4 model = glm::inverse(glm::lookAt(bikePos, bikePos - bikeDir, glm::vec3(0, 1, 0)));
-            glm::vec3 color = hit ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(1.0f, 0.8f, 0.1f);
-            draw(boxVAO, GL_LINES, box.size(), model, color);
+            model = glm::translate(model, glm::vec3(0, cyclist.lift, 0));
+            glm::mat4 mvp = viewProj * model;
+
+            glUseProgram(rider);
+            glUniformMatrix4fv(glGetUniformLocation(rider, "uMVP"), 1, GL_FALSE, glm::value_ptr(mvp));
+            glUniformMatrix4fv(glGetUniformLocation(rider, "uModel"), 1, GL_FALSE, glm::value_ptr(model));
+            glm::vec3 tint = hit ? glm::vec3(1.0f, 0.3f, 0.3f) : glm::vec3(1.0f);
+            glUniform3fv(glGetUniformLocation(rider, "uTint"), 1, glm::value_ptr(tint));
+            cyclist.animate(phase);
+            cyclist.draw();
+        }
+
+        // Free camera: yellow arrow above the cyclist, always visible
+        if (!onBike) {
+            float size = glm::max(glm::distance(camera.position, bikePos) * 0.03f, 1.0f);
+            glm::mat4 model = glm::translate(glm::mat4(1.0f), bikePos + glm::vec3(0, 2.5f, 0));
+            model = glm::scale(model, glm::vec3(size));
+            glm::mat4 mvp = viewProj * model;
+
+            glDisable(GL_DEPTH_TEST);
+            glUseProgram(program);
+            glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
+            glUniform3f(colorLoc, 1.0f, 1.0f, 0.0f);
+            glBindVertexArray(arrowVAO);
+            glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(arrow.size()));
+            glEnable(GL_DEPTH_TEST);
         }
 
         glfwSwapBuffers(window);

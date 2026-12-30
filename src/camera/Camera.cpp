@@ -9,13 +9,15 @@ glm::vec3 Camera::front() const {
 
 void Camera::move(float forward, float right, float up, float distance) {
     if (mode != CameraMode::Free) return;
-    glm::vec3 side = glm::normalize(glm::cross(front(), UP));
-    position += (front() * forward + side * right + UP * up) * distance;
+    // Move level with the ground, even when looking down
+    glm::vec3 ahead = glm::normalize(glm::vec3(front().x, 0.0f, front().z));
+    glm::vec3 side = glm::cross(ahead, UP);
+    position += (ahead * forward + side * right + UP * up) * distance;
 }
 
 void Camera::turn(float deltaYaw, float deltaPitch) {
+    if (mode != CameraMode::Free) return;
     yaw += deltaYaw;
-    // Limit the pitch: lookAt breaks when looking straight up or down
     pitch = glm::clamp(pitch + deltaPitch, -89.0f, 89.0f);
 }
 
