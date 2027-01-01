@@ -1,31 +1,22 @@
 #version 430 core
-
-// Calcula a distância de cada texel ao percurso (SSBO) e escreve em uMask (r8)
-
-// Blocos de 16x16 invocações por grupo de trabalho (alinhado com computeTrail)
+// Calcula na placa gráfica a máscara da trilha: um texel por invocação
 layout (local_size_x = 16, local_size_y = 16) in;
-// Buffer de leitura com os pontos 3D do percurso (usa .xz para projeção no terreno)
 layout (std430, binding = 0) readonly buffer Path { vec4 points[]; };
-// Imagem de saída de canal único (8 bits): 1.0 no trilho, 0.0 fora
 layout (r8, binding = 0) writeonly uniform image2D uMask;
-
-// Dimensões físicas totais do terreno ao longo de X e Z (em metros)
-uniform vec2 uSize;
+uniform vec2 uSize; // tamanho do terreno em metros
 
 void main() {
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-	// Converte o centro do texel para coordenadas de mundo (XZ), centradas na origem
+    // Posição do texel no mundo, em metros
     vec2 p = ((vec2(texel) + 0.5) / vec2(imageSize(uMask)) - 0.5) * uSize;
 
-	// Procura a distância mínima de p a todos os segmentos consecutivos do trilho
+    // Distância ao segmento mais próximo da trilha
     float best = 1e9;
     for (int i = 0; i + 1 < points.length(); ++i) {
         vec2 a = points[i].xz, ab = points[i + 1].xz - a;
-		// Projeção ortogonal normalizada em [0, 1] (protege contra segmento degenerado de tamanho zero)
         float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
         best = min(best, distance(p, a + h * ab));
     }
-	
-	// Faixa opaca até 3 m do eixo (6.0 - best >= 3.0) e transição suave até aos 6 m
+    // Terra até 3 m do centro, a esbater até aos 6 m
     imageStore(uMask, texel, vec4(clamp((6.0 - best) / 3.0, 0.0, 1.0)));
 }

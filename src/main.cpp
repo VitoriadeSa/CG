@@ -11,6 +11,7 @@
 #include "terrain/Terrain.h"
 #include "terrain/Textures.h"
 #include "trail/Trail.h"
+#include "trees/Trees.h" 
 
 int main() {
     // Janela e OpenGL
@@ -81,19 +82,24 @@ int main() {
     GLuint emptyVAO;
     glGenVertexArrays(1, &emptyVAO);
 
-    // Ciclista (unidade 6) 
+    // Ciclista (unidade 6)
     glActiveTexture(GL_TEXTURE6);
     Cyclist cyclist;
     if (!cyclist.load("data/models")) return -1;
-    // A textura e um atlas: limitar os mipmaps evita misturar cores
+    // A textura é um atlas: limitar os mipmaps evita misturar cores
     glBindTexture(GL_TEXTURE_2D, cyclist.texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 2);
     glUseProgram(rider);
     glUniform1i(glGetUniformLocation(rider, "uTex"), 6);
 
+    // Árvores (unidade 7)
+    Trees trees;
+    if (!trees.load(terrain, trail.sample(1000))) return -1;
+
     // Marcadores: pontos da curva e seta amarela
     GLuint knotVAO = makeVAO(trail.controlPoints());
     glPointSize(10.0f);
+    // Seta a apontar para baixo, feita de dois planos cruzados
     std::vector<glm::vec3> arrow;
     for (glm::vec3 side : {glm::vec3(1, 0, 0), glm::vec3(0, 0, 1)}) {
         glm::vec3 up(0, 1, 0), s = side * 0.5f, n = side * 0.15f;
@@ -114,27 +120,27 @@ int main() {
 
     while (!glfwWindowShouldClose(window)) {
         float now = static_cast<float>(glfwGetTime());
-        float deltaTime = now - last;
+        float deltaTime = now - last; // segundos desde a última imagem
         last = now;
 
-        // Comandos 
+        // Comandos
         BikeInput input = processInput(window, camera, deltaTime);
         if (input.start) {
             if (trail.finished()) trail.restart();
             if (!trail.offTrail()) riding = true;
         }
 
-        // Movimento da bicicleta 
+        // Movimento da bicicleta
         // Fora da pista pode voltar com A/D mesmo parada
         float grip = trail.offTrail() ? 1.0f : glm::min(speed / 3.0f, 1.0f);
         trail.steer(input.steer * 4.0f * deltaTime * grip);
 
-        // Gravidade: tangent().y e a inclinacao (positiva a subir)
+        // Gravidade: tangent().y é a inclinação (positiva a subir)
         float gravity = glm::clamp(1.0f - 5.0f * trail.tangent().y, 0.4f, 2.0f);
         float effort = input.sprint ? 8.3f : 5.0f; // 30 ou 18 km/h no plano
         float target = riding && !input.brake ? glm::min(effort * gravity, 12.5f) : 0.0f;
 
-        // A velocidade aproxima-se do alvo aos poucos
+        // A velocidade aproxima-se do alvo aos poucos (travar é mais rápido)
         speed += (target - speed) * glm::min((input.brake ? 3.0f : 1.0f) * deltaTime, 1.0f);
         if (input.brake && speed < 0.3f) {
             speed = 0.0f;
@@ -148,6 +154,7 @@ int main() {
             speed = 0.0f;
         }
 
+        // Avisos na janela e na consola
         std::string text = "BikeTrail";
         if (trail.finished()) text += " - CHEGADA! (Espaco para recomecar)";
         else if (trail.offTrail()) text += " - FORA DA PISTA!";
@@ -157,12 +164,13 @@ int main() {
             title = text;
         }
 
-        // Pedalada e bobbing 
+        // Pedalada e bobbing
         phase = glm::fract(phase + speed * deltaTime / 5.0f); // 1 volta por 5 m
-        // Duas parabolas imitam a onda sinusoidal
-        float wave = phase < 0.5f ? 16.0f * phase * (0.5f - phase) : -16.0f * (phase - 0.5f) * (1.0f - phase);
+        // Duas parábolas imitam a onda sinusoidal, entre -1 e 1
+        float wave = phase < 0.5f ? 16.0f * phase * (0.5f - phase)
+                                  : -16.0f * (phase - 0.5f) * (1.0f - phase);
 
-        // Desenho 
+        // Desenho
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
         if (width == 0 || height == 0) { glfwWaitEvents(); continue; }
@@ -172,10 +180,11 @@ int main() {
         glm::vec3 bikePos = trail.position();
         glm::vec3 bikeDir = trail.tangent();
         glm::mat4 proj = camera.projection(float(width) / height);
-        glm::mat4 view = camera.view(bikePos, bikeDir, 0.12f * wave);
+        // A câmara aponta para P(t + Δt); 0.17 é a força do bobbing
+        glm::mat4 view = camera.view(bikePos, trail.lookDirection(), 0.17f * wave); // Bobbing
         glm::mat4 viewProj = proj * view;
 
-        // Ceu: primeiro, sem a posicao da camara
+        // Ceu: primeiro, sem a posição da câmara
         glm::mat4 inv = glm::inverse(proj * glm::mat4(glm::mat3(view)));
         glDisable(GL_DEPTH_TEST);
         glUseProgram(sky);
@@ -190,6 +199,9 @@ int main() {
         glBindVertexArray(terrainVAO);
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
 
+        // Árvores: a posição da câmara está na inversa da matriz de vista
+        trees.render(viewProj, glm::vec3(glm::inverse(view)[3]), camera.zoom);
+
         // Pontos de controlo da curva
         glUseProgram(program);
         glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(viewProj));
@@ -197,28 +209,30 @@ int main() {
         glBindVertexArray(knotVAO);
         glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(trail.controlPoints().size()));
 
-        // Ciclista (nao se desenha na primeira pessoa)
+        // Ciclista (não se desenha na primeira pessoa)
         if (camera.mode != CameraMode::FirstPerson) {
-            // O +Z do modelo segue a tangente; lift poe as rodas no chao
+            // O +Z do modelo segue a tangente; lift põe as rodas no chão
             glm::mat4 model = glm::inverse(glm::lookAt(bikePos, bikePos - bikeDir, glm::vec3(0, 1, 0)));
             model = glm::translate(model, glm::vec3(0, cyclist.lift, 0));
             glm::mat4 mvp = viewProj * model;
             glUseProgram(rider);
             glUniformMatrix4fv(glGetUniformLocation(rider, "uMVP"), 1, GL_FALSE, glm::value_ptr(mvp));
             glUniformMatrix4fv(glGetUniformLocation(rider, "uModel"), 1, GL_FALSE, glm::value_ptr(model));
+            // Avermelhada quando está fora da pista
             glm::vec3 tint = trail.offTrail() ? glm::vec3(1.0f, 0.3f, 0.3f) : glm::vec3(1.0f);
             glUniform3fv(glGetUniformLocation(rider, "uTint"), 1, glm::value_ptr(tint));
             cyclist.animate(phase);
             cyclist.draw();
         }
 
-        // Seta amarela na camara livre
+        // Seta amarela na câmara livre
         if (camera.mode == CameraMode::Free) {
+            // Cresce com a distância, para se ver de longe
             float size = glm::max(glm::distance(camera.position, bikePos) * 0.03f, 1.0f);
             glm::mat4 model = glm::translate(glm::mat4(1.0f), bikePos + glm::vec3(0, 2.5f, 0));
             model = glm::scale(model, glm::vec3(size));
             glm::mat4 mvp = viewProj * model;
-            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_DEPTH_TEST); // sempre visível, mesmo atrás dos montes
             glUseProgram(program);
             glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
             glUniform3f(colorLoc, 1.0f, 1.0f, 0.0f);

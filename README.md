@@ -16,7 +16,9 @@ As bibliotecas auxiliares `tiny_obj_loader.h` e `stb_image.h` já se encontram i
 
 ## Compilação e execução
 
-    make run
+    make clean
+	make
+	./bin/biketrail
 
 ## Controlos
 | Tecla / Entrada | Ação |
@@ -49,7 +51,7 @@ Os dados convertidos já vêm incluídos no repositório; os passos seguintes s�
 
 Atribuição (a incluir no relatório): produzido com dados Copernicus WorldDEM-30 © DLR e.V. 2010–2014 e © Airbus Defence and Space GmbH 2014–2018, disponibilizados no âmbito do programa COPERNICUS pela União Europeia e pela ESA; todos os direitos reservados.
 
-## Trilho
+## Trilha
 O percurso em `data/trail.txt` acompanha uma estrada traçada a partir de coordenadas do Google Maps. Cada linha contém `u v`, de `0` a `1`, medidos a partir do canto superior esquerdo do *heightmap*.
 
 ## Estrutura do projeto
