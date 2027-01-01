@@ -1,25 +1,38 @@
 #version 430 core
+
+// Lê a grelha de vértices (SSBO) e escreve normal (RGB) + sombra (A) em uNormals
+
+// Blocos de 8x8 invocações por grupo de trabalho (alinhado com o dispatch do C++)
 layout (local_size_x = 8, local_size_y = 8) in;
+// Buffer de leitura com os vértices da grelha (usa .y para a cota/altura de cada célula)
 layout (std430, binding = 0) readonly buffer Grid { vec4 vertices[]; };
+// Imagem de saída em vírgula flutuante de 16 bits (RGB = normal, A = visibilidade do sol)
 layout (rgba16f, binding = 0) writeonly uniform image2D uNormals;
+// Distância física entre amostras adjacentes da grelha (em metros)
 uniform float uSpacing;
 
+// Consulta segura da altura na grelha, aplicando clamp nas bordas
 float height(ivec2 p) {
     ivec2 size = imageSize(uNormals);
     p = clamp(p, ivec2(0), size - 1);
     return vertices[p.y * size.x + p.x].y;
 }
 
-// Walks towards the sun: 0 if the terrain blocks it, 1 otherwise
+// Avança na direção horizontal do sol para testar oclusão pelo terreno (0 = sombra, 1 = luz)
 float sunlight(ivec2 p) {
+	// Direção do sol (mesma convenção do skybox e restantes shaders)
     const vec3 sun = normalize(vec3(0.6, 0.35, 0.4));
     vec2 dir = normalize(sun.xz);
-    float rise = uSpacing * sun.y / length(sun.xz); // ray height gained per step
+	// Ganho de altitude do raio solar por cada passo de espaçamento horizontal
+    float rise = uSpacing * sun.y / length(sun.xz); 
+	// Pequeno offset (+1.0 m) evita auto-oclusão imediata na própria célula
     float start = height(p) + 1.0;
 
+	// Marcha discreta até 200 amostras ao longo do azimute solar
     for (int i = 1; i < 200; ++i) {
         ivec2 q = ivec2(round(vec2(p) + dir * float(i)));
         if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, imageSize(uNormals)))) break;
+		// Se alguma amostra intercetada ultrapassar a altura do raio, o ponto está em sombra
         if (height(q) > start + rise * float(i)) return 0.0;
     }
     return 1.0;
@@ -29,8 +42,11 @@ void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, imageSize(uNormals)))) return;
 
+	// Diferenças finitas centradas em X e Z para estimar o gradiente da superfície
     float dx = height(p - ivec2(1, 0)) - height(p + ivec2(1, 0));
     float dz = height(p - ivec2(0, 1)) - height(p + ivec2(0, 1));
+	// Constrói e normaliza a normal 3D (denominador 2 * uSpacing corresponde à distância entre vizinhos)
     vec3 n = normalize(vec3(dx, 2.0 * uSpacing, dz));
-    imageStore(uNormals, p, vec4(n, sunlight(p))); // alpha keeps the shadow
+	// Guarda a normal em RGB e o fator de sombra do terreno em Alpha
+    imageStore(uNormals, p, vec4(n, sunlight(p)));
 }

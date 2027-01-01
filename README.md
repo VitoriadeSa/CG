@@ -1,72 +1,90 @@
 # BikeTrail
 
-Computer Graphics final project: a mountain bike trail on real terrain near Covilhã (C++ and OpenGL).
+Trabalho final de Computação Gráfica: simulação interativa de um trilho de BTT sobre terreno real na zona da Covilhã (C++ e OpenGL Core).
 
-## Setup
+## Instalação de dependências
+
 Fedora:
 
     sudo dnf install gcc-c++ make glfw-devel glew-devel glm-devel
 
-Ubuntu:
+Ubuntu / Debian:
 
     sudo apt install g++ make libglfw3-dev libglew-dev libglm-dev
 
-`stb_image.h` is already in `include/`.
+As bibliotecas auxiliares `tiny_obj_loader.h` e `stb_image.h` já se encontram incluídas em `include/`.
 
-## Run
+## Compilação e execução
+
     make run
 
-## Controls
-| Key | Action |
+## Controlos
+| Tecla / Entrada | Ação |
 |---|---|
-| W or Space | Start pedalling (Space also stops) |
-| S | Brake |
-| A / D | Steer left / right |
-| Shift | Sprint (also moves the free camera faster) |
-| Arrows | Free camera: move forward / back and turn |
-| X / Z | Zoom in / out |
-| C | Free camera, first person, third person |
-| Esc | Quit |
+| `C` | Alternar câmara (livre, 1.ª pessoa, 3.ª pessoa) |
+| `X` / `Z` | Aproximar / afastar zoom |
+| `Esc` | Sair |
+| `Setas` (Câmara 1 — livre) | Avançar, recuar e rodar |
+| `Espaço` (Câmaras 2 e 3 — bicicleta) | Começar a pedalar |
+| `S` (Câmaras 2 e 3 — bicicleta) | Travar (manter premido) |
+| `Shift` (Câmaras 2 e 3 — bicicleta) | Sprint |
+| `A` / `D` (Câmaras 2 e 3 — bicicleta) | Virar |
+| `Rato` (Câmara 2 — 1.ª pessoa) | Olhar em volta |
 
-The cyclist slows down uphill and speeds up downhill.
+A dinâmica reage ao declive do percurso: o ciclista perde ritmo a subir e ganha embalo a descer.
 
-## Terrain data
-- Source: Copernicus DEM GLO-30 (the DGT site was unavailable).
-- Area: latitude 40.25 to 40.31, longitude -7.58 to -7.50 (about 6.8 x 6.7 km).
-- Size: 228 x 224 samples, one every 30 m, altitudes 440 to 1754 m.
-- It is a surface model, so heights include vegetation and buildings.
-- `data/heightmap.png` is the 16-bit heightmap; `data/terrain.txt` holds spacing, minimum and maximum height.
+## Dados do terreno
+- Fonte: Copernicus DEM GLO-30 (alternativa adotada perante indisponibilidade do portal da DGT).
+- Área: latitude `40.25` a `40.31`, longitude `-7.58` a `-7.50` (aprox. `6,8 x 6,7 km`).
+- Resolução: `228 x 224` amostras (1 por 30 m), cotas entre `440 m` e `1754 m`.
+- Tipo de modelo: modelo digital de superfície, pelo que as elevações incluem vegetação e construções.
+- Ficheiros: `data/heightmap.png` (mapa de alturas de 16 bits) e `data/terrain.txt` (espaçamento, cota mínima e máxima).
 
-The converted data is included, so the steps below are only needed to rebuild it.
-Install `gdal` (Fedora) or `gdal-bin` (Ubuntu) and `python3`, then:
+Os dados convertidos já vêm incluídos no repositório; os passos seguintes só são necessários para regenerar o terreno. Requer `gdal` (`gdal-bin` no Ubuntu) e `python3`:
 
     T=Copernicus_DSM_COG_10_N40_00_W008_00_DEM
     curl -f -o /tmp/tile.tif https://copernicus-dem-30m.s3.amazonaws.com/$T/$T.tif
     gdalwarp -overwrite -t_srs EPSG:3763 -tr 30 30 -r bilinear -te_srs EPSG:4326 -te -7.58 40.25 -7.50 40.31 /tmp/tile.tif /tmp/serra.tif
     SPACING=30 bash tools/convert.sh /tmp/serra.tif
 
-Attribution (include in the report): produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and
-© Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA;
-all rights reserved.
+Atribuição (a incluir no relatório): produzido com dados Copernicus WorldDEM-30 © DLR e.V. 2010–2014 e © Airbus Defence and Space GmbH 2014–2018, disponibilizados no âmbito do programa COPERNICUS pela União Europeia e pela ESA; todos os direitos reservados.
 
-## Trail
-The route in `data/trail.txt` follows a road, traced from Google Maps coordinates.
-Each line is `u v`, from 0 to 1, measured from the top-left of the heightmap.
+## Trilho
+O percurso em `data/trail.txt` acompanha uma estrada traçada a partir de coordenadas do Google Maps. Cada linha contém `u v`, de `0` a `1`, medidos a partir do canto superior esquerdo do *heightmap*.
 
-To change it, open `tools/trail_editor.html` in a browser, load `data/heightmap.png`,
-add the points, download `trail.txt` and replace `data/trail.txt`.
-The editor assumes the area above; update its limits if you change the terrain.
+## Estrutura do projeto
+    Makefile
+    README.md
+    bin/
+      biketrail
+      biketrail.bin
+    data/
+      heightmap.png
+      terrain.txt
+      trail.txt
+      models/
+        cyclist.mtl
+        cyclist.obj
+        cyclist_gear.png
+    include/
+      tiny_obj_loader.h
+      stb/stb_image.h
+    shaders/
+      basic.frag / basic.vert
+      cyclist.frag / cyclist.vert
+      sky.frag / sky.vert
+      terrain.frag / terrain.vert
+      normals.comp / trail.comp
+    src/
+      main.cpp
+      bike/Cyclist.h
+      camera/Camera.cpp / Camera.h
+      input/Input.cpp / Input.h
+      render/Shader.h
+      terrain/Compute.h / Skybox.h / Terrain.cpp / Terrain.h / Textures.h
+      trail/Spline.h / Trail.cpp / Trail.h
+    tools/
+      convert.sh
 
-## Project layout
-    src/camera    camera modes
-    src/input     keyboard
-    src/terrain   heightmap loading and mesh
-    src/trail     spline and route
-    shaders       GLSL
-    tools         data conversion and route editor
-    data          terrain and route (data/test has made-up test terrain)
-
-## Note
-The project uses OpenGL 4.1, the maximum in WSL with Intel Iris Xe.
-Compute shaders need 4.3 (native Windows or another machine).
-
+## Compatibilidade OpenGL
+O `main.cpp` solicita OpenGL 4.3 Core devido aos *compute shaders* (`shaders/trail.comp` e `shaders/normals.comp`, com SSBOs e *image load/store*). Em ambientes limitados a OpenGL 4.1 (por exemplo, certas configurações de WSL com Intel Iris Xe), a execução nativa dos *compute shaders* não está disponível sem adaptação.
