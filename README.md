@@ -56,7 +56,7 @@ Atribuição : produzido com dados Copernicus WorldDEM-30 © DLR e.V. 2010–201
 O percurso em `data/trail.txt` acompanha uma estrada traçada a partir de coordenadas do Google Maps. Cada linha contém `u v`, de `0` a `1`, medidos a partir do canto superior esquerdo do *heightmap*.
 
 ## Estrutura do projeto
-
+```text
 main/
 ├── Makefile                    # Compilação e execução do projeto
 ├── README.md                   # Documentação geral, controlos e notas técnicas
@@ -119,6 +119,6 @@ main/
 │       └── Trees.h             # Gestão e otimização das árvores
 └── tools/
     └── convert.sh              # Conversão de dados geográficos para o terreno
-
+```
 ## Compatibilidade OpenGL
 O `main.cpp` solicita OpenGL 4.3 Core devido aos *compute shaders* (`shaders/trail.comp` e `shaders/normals.comp`, com SSBOs e *image load/store*). Em ambientes limitados a OpenGL 4.1 (por exemplo, certas configurações de WSL com Intel Iris Xe), a execução nativa dos *compute shaders* não está disponível sem adaptação.
