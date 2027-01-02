@@ -5,13 +5,13 @@
 #include "bike/Cyclist.h"
 #include "camera/Camera.h"
 #include "input/Input.h"
+#include "render/Environment.h"
 #include "render/Shader.h"
 #include "terrain/Compute.h"
-#include "terrain/Skybox.h"
 #include "terrain/Terrain.h"
 #include "terrain/Textures.h"
 #include "trail/Trail.h"
-#include "trees/Trees.h" 
+#include "trees/Trees.h" // tem de vir depois do Cyclist.h
 
 int main() {
     // Janela e OpenGL
@@ -74,11 +74,9 @@ int main() {
     glUniform1f(glGetUniformLocation(ground, "uMin"), terrain.minHeight());
     glUniform1f(glGetUniformLocation(ground, "uMax"), terrain.maxHeight());
 
-    // Ceu (unidade 5)
-    glActiveTexture(GL_TEXTURE5);
-    makeSkyCube();
-    glUseProgram(sky);
-    glUniform1i(glGetUniformLocation(sky, "uSky"), 5);
+    // Céus: dia, pôr do sol, noite e nascer do sol
+    Environment environment;
+    environment.init();
     GLuint emptyVAO;
     glGenVertexArrays(1, &emptyVAO);
 
@@ -96,8 +94,9 @@ int main() {
     Trees trees;
     if (!trees.load(terrain, trail.sample(1000))) return -1;
 
-    // Marcadores: pontos da curva e seta amarela
+    // Marcadores: pontos da curva, seta amarela e lâmpada
     GLuint knotVAO = makeVAO(trail.controlPoints());
+    GLuint bulbVAO = makeVAO({glm::vec3(0.0f)});
     glPointSize(10.0f);
     // Seta a apontar para baixo, feita de dois planos cruzados
     std::vector<glm::vec3> arrow;
@@ -125,6 +124,7 @@ int main() {
 
         // Comandos
         BikeInput input = processInput(window, camera, deltaTime);
+        environment.readKeys(window);
         if (input.start) {
             if (trail.finished()) trail.restart();
             if (!trail.offTrail()) riding = true;
@@ -180,14 +180,32 @@ int main() {
         glm::vec3 bikePos = trail.position();
         glm::vec3 bikeDir = trail.tangent();
         glm::mat4 proj = camera.projection(float(width) / height);
-        // A câmara aponta para P(t + Δt); 0.17 é a força do bobbing
-        glm::mat4 view = camera.view(bikePos, trail.lookDirection(), 0.17f * wave); // Bobbing
+        // A câmara aponta para P(t + Δt); 0.18 é a força do bobbing
+        glm::mat4 view = camera.view(bikePos, trail.lookDirection(), 0.18f * wave); // Bobbing
         glm::mat4 viewProj = proj * view;
+        glm::mat4 cameraWorld = glm::inverse(view); // posição e eixos da câmara
 
-        // Ceu: primeiro, sem a posição da câmara
+        // Matriz da ciclista: o +Z do modelo segue a tangente; lift põe as rodas no chão
+        glm::mat4 model = glm::inverse(glm::lookAt(bikePos, bikePos - bikeDir, glm::vec3(0, 1, 0)));
+        model = glm::translate(model, glm::vec3(0, cyclist.lift, 0));
+
+        // Lanterna no capacete: (0, 0.9, 0.09) é a testa, nas coordenadas do modelo
+        glm::vec3 lampPos = glm::vec3(model * glm::vec4(0.0f, 0.9f, 0.09f, 1.0f));
+        glm::vec3 lampDir = glm::normalize(bikeDir - glm::vec3(0, 0.18f, 0));
+        // Na primeira pessoa segue o olhar
+        if (camera.mode == CameraMode::FirstPerson) {
+            lampPos = glm::vec3(cameraWorld[3]);
+            lampDir = -glm::vec3(cameraWorld[2]);
+        }
+        environment.apply(ground, lampPos, lampDir);
+        environment.apply(rider, lampPos, lampDir);
+        environment.apply(trees.program, lampPos, lampDir);
+
+        // Céu: primeiro, sem a posição da câmara
         glm::mat4 inv = glm::inverse(proj * glm::mat4(glm::mat3(view)));
         glDisable(GL_DEPTH_TEST);
         glUseProgram(sky);
+        glUniform1i(glGetUniformLocation(sky, "uSky"), Environment::unit(environment.mode));
         glUniformMatrix4fv(glGetUniformLocation(sky, "uInv"), 1, GL_FALSE, glm::value_ptr(inv));
         glBindVertexArray(emptyVAO);
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -199,8 +217,9 @@ int main() {
         glBindVertexArray(terrainVAO);
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
 
-        // Árvores: a posição da câmara está na inversa da matriz de vista
-        trees.render(viewProj, glm::vec3(glm::inverse(view)[3]), camera.zoom);
+        // Árvores: só na primeira e na terceira pessoa
+        if (camera.mode != CameraMode::Free)
+            trees.render(viewProj, glm::vec3(cameraWorld[3]), camera.zoom);
 
         // Pontos de controlo da curva
         glUseProgram(program);
@@ -211,9 +230,6 @@ int main() {
 
         // Ciclista (não se desenha na primeira pessoa)
         if (camera.mode != CameraMode::FirstPerson) {
-            // O +Z do modelo segue a tangente; lift põe as rodas no chão
-            glm::mat4 model = glm::inverse(glm::lookAt(bikePos, bikePos - bikeDir, glm::vec3(0, 1, 0)));
-            model = glm::translate(model, glm::vec3(0, cyclist.lift, 0));
             glm::mat4 mvp = viewProj * model;
             glUseProgram(rider);
             glUniformMatrix4fv(glGetUniformLocation(rider, "uMVP"), 1, GL_FALSE, glm::value_ptr(mvp));
@@ -223,15 +239,25 @@ int main() {
             glUniform3fv(glGetUniformLocation(rider, "uTint"), 1, glm::value_ptr(tint));
             cyclist.animate(phase);
             cyclist.draw();
+
+            // À noite, um ponto amarelo mostra a lâmpada no capacete
+            if (environment.mode == 2) {
+                glm::mat4 bulb = viewProj * glm::translate(glm::mat4(1.0f), lampPos);
+                glUseProgram(program);
+                glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(bulb));
+                glUniform3f(colorLoc, 1.0f, 1.0f, 0.7f);
+                glBindVertexArray(bulbVAO);
+                glDrawArrays(GL_POINTS, 0, 1);
+            }
         }
 
         // Seta amarela na câmara livre
         if (camera.mode == CameraMode::Free) {
             // Cresce com a distância, para se ver de longe
             float size = glm::max(glm::distance(camera.position, bikePos) * 0.03f, 1.0f);
-            glm::mat4 model = glm::translate(glm::mat4(1.0f), bikePos + glm::vec3(0, 2.5f, 0));
-            model = glm::scale(model, glm::vec3(size));
-            glm::mat4 mvp = viewProj * model;
+            glm::mat4 arrowModel = glm::translate(glm::mat4(1.0f), bikePos + glm::vec3(0, 2.5f, 0));
+            arrowModel = glm::scale(arrowModel, glm::vec3(size));
+            glm::mat4 mvp = viewProj * arrowModel;
             glDisable(GL_DEPTH_TEST); // sempre visível, mesmo atrás dos montes
             glUseProgram(program);
             glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));

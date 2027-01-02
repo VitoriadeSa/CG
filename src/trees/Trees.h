@@ -2,15 +2,16 @@
 #include <GL/glew.h>
 #include <glm/gtc/type_ptr.hpp>
 #include <iostream>
+#include <random>
 #include <vector>
-#undef TINYOBJLOADER_IMPLEMENTATION 
+#undef TINYOBJLOADER_IMPLEMENTATION
 #include <tiny_obj_loader.h>
 #include <stb/stb_image.h>
 #include "../render/Shader.h"
 #include "../terrain/Skybox.h"  // hashValue
 #include "../terrain/Terrain.h"
 
-// Árvores: posições no terreno e desenho só do que se vê 
+// Árvores: geradas só à volta da câmara 
 
 // Malha com 8 números por vértice: posição, normal e coordenada de textura
 inline GLuint makeMesh(const std::vector<float>& data) {
@@ -42,12 +43,22 @@ struct Trees {
     GLuint count[2]; // vértices da árvore completa e da árvore distante
     GLuint total = 0;
 
+    const Terrain* ground = nullptr;
+    std::vector<glm::vec3> trail;
+    int seed = 0; // muda a floresta em cada execução
+    glm::vec2 centre{1e9f, 1e9f}; // onde foi a última geração
+    float radius = 0.0f;
+
     bool load(const Terrain& terrain, const std::vector<glm::vec3>& path) {
+        ground = &terrain;
+        trail = path;
+        seed = static_cast<int>(std::random_device{}() % 100000);
+
         cull = linkProgram({compileShader(GL_COMPUTE_SHADER, "shaders/tree_cull.comp")});
         program = makeProgram("shaders/tree.vert", "shaders/tree.frag");
         if (!cull || !program) return false;
 
-        // Modelo completo (.obj) 
+        // Modelo completo (.obj)
         tinyobj::attrib_t attrib;
         std::vector<tinyobj::shape_t> shapes;
         std::vector<tinyobj::material_t> materials;
@@ -68,47 +79,20 @@ struct Trees {
         mesh[0] = makeMesh(data);
         count[0] = static_cast<GLuint>(data.size() / 8);
 
-        // Árvore distante: dois triângulos cruzados 
+        // Árvore distante: dois triângulos cruzados
         std::vector<float> far = {
-            -3, 2, 0,  0, 1, 0,  0, 0,   3, 2, 0,  0, 1, 0,  0, 0,   0, 12, 0,  0, 1, 0,  0, 0,
-             0, 2, -3, 0, 1, 0,  0, 0,   0, 2, 3,  0, 1, 0,  0, 0,   0, 12, 0,  0, 1, 0,  0, 0};
+            -4.5f, 1, 0,  0, 1, 0,  0, 0,   4.5f, 1, 0,  0, 1, 0,  0, 0,   0, 12, 0,  0, 1, 0,  0, 0,
+             0, 1, -4.5f, 0, 1, 0,  0, 0,   0, 1, 4.5f,  0, 1, 0,  0, 0,   0, 12, 0,  0, 1, 0,  0, 0};
         mesh[1] = makeMesh(far);
         count[1] = 6;
 
-        // Posições: grelha de 18 m com um desvio aleatório 
-        std::vector<glm::vec4> trees; // xyz = posição, w = escala
-        const float step = 18.0f;
-        int columns = int(terrain.sizeX() / step), rows = int(terrain.sizeZ() / step);
-        for (int j = 0; j < rows; ++j)
-            for (int i = 0; i < columns; ++i) {
-                // Manchas de floresta, com clareiras entre elas
-                if (hashValue(i / 8, j / 8) < 0.45f) continue;
-                float x = (i + hashValue(i, j)) * step - terrain.sizeX() / 2;
-                float z = (j + hashValue(i + 911, j)) * step - terrain.sizeZ() / 2;
-                float y = terrain.height(x, z);
-
-                // Sem árvores no alto (rocha) nem em encostas íngremes
-                if (y > terrain.minHeight() + 0.7f * (terrain.maxHeight() - terrain.minHeight())) continue;
-                if (glm::abs(terrain.height(x + 5, z) - terrain.height(x - 5, z)) > 6.0f ||
-                    glm::abs(terrain.height(x, z + 5) - terrain.height(x, z - 5)) > 6.0f) continue;
-
-                // Nem a menos de 12 m da trilha
-                bool onTrail = false;
-                for (const glm::vec3& p : path)
-                    if (glm::distance(glm::vec2(x, z), glm::vec2(p.x, p.z)) < 12.0f) { onTrail = true; break; }
-                if (onTrail) continue;
-
-                trees.emplace_back(x, y - 0.2f, z, 0.6f + 0.5f * hashValue(i, j + 577));
-            }
-        total = static_cast<GLuint>(trees.size());
-        std::cout << "Arvores: " << total << "\n";
-
-        all = makeBuffer(GL_SHADER_STORAGE_BUFFER, trees.size() * sizeof(glm::vec4), trees.data());
+        // Listas na placa gráfica (o máximo cabe com folga em 40000)
+        all = makeBuffer(GL_SHADER_STORAGE_BUFFER, sizeof(glm::vec4), nullptr);
         for (int k = 0; k < 2; ++k)
-            visible[k] = makeBuffer(GL_SHADER_STORAGE_BUFFER, total * sizeof(GLuint), nullptr);
+            visible[k] = makeBuffer(GL_SHADER_STORAGE_BUFFER, 40000 * sizeof(GLuint), nullptr);
         commands = makeBuffer(GL_DRAW_INDIRECT_BUFFER, 8 * sizeof(GLuint), nullptr);
 
-        // Textura (o fundo transparente é recortado no shader)
+        // Textura (o fundo transparente é recortado no shader) 
         int w, h, channels;
         unsigned char* pixels = stbi_load("data/models/pine_tree.png", &w, &h, &channels, 4);
         if (!pixels) { std::cerr << "Erro no pine_tree.png\n"; return false; }
@@ -124,7 +108,65 @@ struct Trees {
         return true;
     }
 
-    void render(const glm::mat4& viewProj, const glm::vec3& eye, float zoom) const {
+    // Cria as árvores dentro do raio, à volta de "eye"
+    void generate(const glm::vec2& eye, float r) {
+        // Só os pontos da trilha que estão perto interessam
+        std::vector<glm::vec2> close;
+        for (const glm::vec3& p : trail)
+            if (glm::distance(eye, glm::vec2(p.x, p.z)) < r + 50.0f) close.emplace_back(p.x, p.z);
+
+        const float step = 10.0f; // uma árvore candidata por célula de 10 m
+        float limit = ground->minHeight() + 0.85f * (ground->maxHeight() - ground->minHeight());
+        std::vector<glm::vec4> trees; // xyz = posição, w = escala
+
+        for (int j = int(glm::floor((eye.y - r) / step)); j * step < eye.y + r; ++j)
+            for (int i = int(glm::floor((eye.x - r) / step)); i * step < eye.x + r; ++i) {
+                // O "hash" dá sempre os mesmos números para a mesma célula
+                float x = (i + hashValue(i + seed, j)) * step;
+                float z = (j + hashValue(i, j + seed)) * step;
+                if (glm::distance(eye, glm::vec2(x, z)) > r) continue;
+                if (glm::abs(x) > ground->sizeX() / 2 - 5 || glm::abs(z) > ground->sizeZ() / 2 - 5) continue;
+
+                float d = 1e9f; // distância à trilha
+                for (const glm::vec2& p : close) d = glm::min(d, glm::distance(p, glm::vec2(x, z)));
+                if (d < 10.0f) continue;
+
+                float scale = 1.0f + 0.4f * hashValue(i + 31, j + seed); // grandes junto à trilha
+                if (d >= 40.0f) {
+                    // Longe da trilha: menos árvores, mais pequenas e com grandes clareiras
+                    if (hashValue(i + seed, j + 77) > 0.45f) continue;
+                    if (hashValue(int(glm::floor(x / 150)) + seed, int(glm::floor(z / 150))) < 0.2f) continue;
+                    scale -= 0.3f;
+                }
+
+                // Só na parte verde: nem no alto nem em encostas íngremes
+                float y = ground->height(x, z);
+                if (y > limit) continue;
+                if (glm::abs(ground->height(x + 5, z) - ground->height(x - 5, z)) > 7.0f ||
+                    glm::abs(ground->height(x, z + 5) - ground->height(x, z - 5)) > 7.0f) continue;
+
+                trees.emplace_back(x, y - 0.2f, z, scale);
+            }
+
+        total = static_cast<GLuint>(trees.size());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, all);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, total * sizeof(glm::vec4), trees.data(), GL_DYNAMIC_DRAW);
+    }
+
+    void render(const glm::mat4& viewProj, const glm::vec3& eye, float zoom) {
+        // Com zoom in (zoom menor), o alcance aumenta, até 900 m
+        float scale = 0.577f / zoom;
+        float maxDistance = glm::min(600.0f * scale, 900.0f);
+
+        // Gerar de novo só quando a câmara anda 30 m ou o alcance muda muito
+        glm::vec2 here(eye.x, eye.z);
+        if (glm::distance(here, centre) > 30.0f || glm::abs(maxDistance + 30.0f - radius) > 60.0f) {
+            centre = here;
+            radius = maxDistance + 30.0f;
+            generate(centre, radius);
+        }
+        if (total == 0) return;
+
         // O compute shader separa as árvores visíveis (próximas e distantes)
         const GLuint start[8] = {count[0], 0, 0, 0, count[1], 0, 0, 0};
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, commands);
@@ -137,8 +179,8 @@ struct Trees {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, commands);
         glUniformMatrix4fv(glGetUniformLocation(cull, "uViewProj"), 1, GL_FALSE, glm::value_ptr(viewProj));
         glUniform3fv(glGetUniformLocation(cull, "uEye"), 1, glm::value_ptr(eye));
-        // Com zoom in (zoom menor), o modelo completo vai mais longe
-        glUniform1f(glGetUniformLocation(cull, "uNearDistance"), 250.0f * 0.577f / zoom);
+        glUniform1f(glGetUniformLocation(cull, "uNearDistance"), 80.0f * scale);
+        glUniform1f(glGetUniformLocation(cull, "uMaxDistance"), maxDistance);
         glDispatchCompute((total + 63) / 64, 1, 1);
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 

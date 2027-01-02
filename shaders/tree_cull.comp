@@ -8,18 +8,23 @@ layout (std430, binding = 3) buffer Commands { uint cmd[8]; };
 uniform mat4 uViewProj;
 uniform vec3 uEye;
 uniform float uNearDistance;
+uniform float uMaxDistance;
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= trees.length()) return;
     vec3 center = trees[i].xyz + vec3(0.0, 6.0 * trees[i].w, 0.0);
 
+    // Distância de renderização
+    float d = distance(center, uEye);
+    if (d > uMaxDistance) return;
+
     // Fora do campo de visão (com uma margem do tamanho da árvore)
     vec4 c = uViewProj * vec4(center, 1.0);
     if (c.w < -20.0 || abs(c.x) > c.w + 20.0 || abs(c.y) > c.w + 20.0) return;
 
     // atomicAdd reserva um lugar na lista sem conflitos entre invocações
-    if (distance(center, uEye) < uNearDistance)
+    if (d < uNearDistance)
         nearIds[atomicAdd(cmd[1], 1u)] = i;
     else
         farIds[atomicAdd(cmd[5], 1u)] = i;
